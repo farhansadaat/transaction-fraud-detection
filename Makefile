@@ -37,3 +37,7 @@ train:  ## Train all models, pick threshold, write reports/, register best model
 
 mlflow-ui:  ## Browse experiments at http://127.0.0.1:5000
 	$(PY) -m mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
+
+.PHONY: explain
+explain:  ## SHAP global importance + example explanation on a test sample
+	MLFLOW_DISABLE_AGENT_HINT=1 $(PY) -m fraud.explain.shap_report
