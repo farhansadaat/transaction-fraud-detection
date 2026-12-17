@@ -69,7 +69,7 @@ def plot_pr_curves(y_true: ArrayLike, scores_by_model: Mapping[str, ArrayLike], 
     )
     ax.set(xlabel="Recall", ylabel="Precision", xlim=(0, 1), ylim=(0, 1.02))
     ax.set_title("Precision-recall (test set)")
-    ax.legend(loc="upper right")
+    ax.legend(loc="lower left")
     return _save(fig, path)
 
 
@@ -89,18 +89,32 @@ def plot_roc_curves(
 
 
 def plot_calibration(
-    y_true: ArrayLike, probs_by_model: Mapping[str, ArrayLike], path: Path, n_bins: int = 15
+    y_true: ArrayLike, probs_by_model: Mapping[str, ArrayLike], path: Path
 ) -> Path:
-    """Reliability diagram on log axes (most probabilities are tiny)."""
-    fig, ax = plt.subplots(figsize=(6, 4.5))
+    """Reliability diagram over fixed log-spaced bins, labeled with each bin's row count.
+
+    The y-axis is symlog so bins with zero observed fraud stay visible at the bottom.
+    """
+    fig, ax = plt.subplots(figsize=(6.5, 4.8))
     for color, (name, probs) in zip(SERIES, probs_by_model.items(), strict=False):
-        mean_pred, observed, _ = reliability_table(y_true, probs, n_bins)
-        ax.plot(mean_pred, observed, color=color, marker="o", markersize=5, label=name)
-    lims = (1e-4, 1.0)
+        mean_pred, observed, counts = reliability_table(y_true, probs)
+        ax.plot(mean_pred, observed, color=color, marker="o", markersize=6, label=name)
+        for x, y, n in zip(mean_pred, observed, counts, strict=True):
+            ax.annotate(
+                f"n={int(n):,}",
+                (x, y),
+                textcoords="offset points",
+                xytext=(4, 5),
+                fontsize=7,
+                color=TEXT_2,
+            )
+    lims = (1e-5, 1.0)
     ax.plot(lims, lims, color=REFERENCE, linestyle="--", linewidth=1, label="Perfectly calibrated")
-    ax.set(xscale="log", yscale="log", xlim=lims, ylim=lims)
-    ax.set(xlabel="Mean predicted probability", ylabel="Observed fraud rate")
-    ax.set_title("Calibration (test set, quantile bins)")
+    ax.set_xscale("log")
+    ax.set_yscale("symlog", linthresh=1e-4)
+    ax.set(xlim=lims, ylim=(0, 1.0))
+    ax.set(xlabel="Mean predicted probability (log)", ylabel="Observed fraud rate (symlog)")
+    ax.set_title("Calibration (test set, fixed log-spaced bins)")
     ax.legend(loc="upper left")
     return _save(fig, path)
 
@@ -141,11 +155,13 @@ def plot_cost_curve(curve: CostCurve, approve_all_cost: float, path: Path) -> Pa
         f"min cost @ {best:.3f}",
         (best, curve.best_cost / 1e3),
         textcoords="offset points",
-        xytext=(10, 10),
+        xytext=(-20, 18),
         color=TEXT,
     )
-    ax.set(xlabel="Decision threshold (calibrated probability)", ylabel="Total cost ($ thousands)")
+    ax.set(
+        xlabel="Decision threshold (calibrated probability)", ylabel="Total cost (EUR thousands)"
+    )
     ax.set_xscale("log")
     ax.set_title("Business cost vs threshold (validation set)")
-    ax.legend(loc="lower right")
+    ax.legend(loc="upper center")
     return _save(fig, path)

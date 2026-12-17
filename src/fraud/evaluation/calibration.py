@@ -55,18 +55,22 @@ class PlattCalibrator:
         return cls(a=float(d["a"]), b=float(d["b"]))
 
 
+# Fixed, roughly log-spaced bin edges. Equal-count (quantile) bins collapse here because
+# almost every prediction is a near-identical tiny probability, and the few collapsed bins
+# then hide miscalibration in the high-risk tail, which is where decisions are made.
+CALIBRATION_BIN_EDGES: tuple[float, ...] = (0.0, 1e-4, 1e-3, 1e-2, 0.05, 0.2, 0.5, 1.0)
+
+
 def reliability_table(
-    y_true: ArrayLike, probs: ArrayLike, n_bins: int = 10
+    y_true: ArrayLike, probs: ArrayLike, edges: tuple[float, ...] = CALIBRATION_BIN_EDGES
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """Per-bin mean predicted probability, observed fraud rate, and row count.
 
-    Quantile bins (equal counts) are used because almost all predictions are near 0;
-    uniform-width bins would leave the upper bins nearly empty.
+    Empty bins are dropped.
     """
     y = np.asarray(y_true, dtype=float)
     p = np.asarray(probs, dtype=float)
-    edges = np.unique(np.quantile(p, np.linspace(0, 1, n_bins + 1)))
-    bin_idx = np.clip(np.searchsorted(edges, p, side="right") - 1, 0, max(len(edges) - 2, 0))
+    bin_idx = np.clip(np.searchsorted(edges, p, side="right") - 1, 0, len(edges) - 2)
     counts = np.bincount(bin_idx, minlength=len(edges) - 1).astype(np.float64)
     keep = counts > 0
     mean_pred = np.bincount(bin_idx, weights=p, minlength=len(counts))[keep] / counts[keep]
@@ -74,7 +78,7 @@ def reliability_table(
     return mean_pred, observed, counts[keep]
 
 
-def expected_calibration_error(y_true: ArrayLike, probs: ArrayLike, n_bins: int = 10) -> float:
+def expected_calibration_error(y_true: ArrayLike, probs: ArrayLike) -> float:
     """Count-weighted mean |observed fraud rate - mean predicted probability| across bins."""
-    mean_pred, observed, counts = reliability_table(y_true, probs, n_bins)
+    mean_pred, observed, counts = reliability_table(y_true, probs)
     return float(np.sum(counts * np.abs(observed - mean_pred)) / counts.sum())
