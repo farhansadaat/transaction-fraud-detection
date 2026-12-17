@@ -1,0 +1,33 @@
+# Single source of truth for paths, split, model, and business-cost settings.
+# Loaded and validated by `fraud.config.load_config`.
+
+seed: 42
+
+paths:
+  raw_dir: data/raw
+  processed_dir: data/processed
+  artifacts_dir: artifacts
+  figures_dir: reports/figures
+
+data:
+  kaggle_competition: ieee-fraud-detection
+  target: isFraud
+  time_col: TransactionDT
+  id_col: TransactionID
+
+split:
+  # Chronological split by transaction time: earliest 70% train, next 15% validation,
+  # latest 15% test. Mirrors production, where a model trained on the past scores the future.
+  train_frac: 0.70
+  valid_frac: 0.15
+
+cost:
+  # ASSUMPTIONS (documented in README). Missed fraud costs the transaction amount
+  # plus a chargeback/handling fee; a false alarm costs a fixed review + customer-friction cost.
+  chargeback_fee: 20.0
+  false_positive_cost: 5.0
+
+mlflow:
+  tracking_uri: sqlite:///mlflow.db
+  experiment_name: fraud-detection
+  registered_model_name: fraud-detector

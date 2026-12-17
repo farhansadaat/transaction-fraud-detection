@@ -1,0 +1,33 @@
+# Data: never commit raw or processed data
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Model outputs and experiment tracking (reproducible from code)
+artifacts/*
+!artifacts/.gitkeep
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Secrets
+.env
+kaggle.json
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

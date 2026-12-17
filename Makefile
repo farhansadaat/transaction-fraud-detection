@@ -1,0 +1,25 @@
+PY ?= .venv/bin/python
+PIP ?= .venv/bin/pip
+
+.PHONY: setup lint format typecheck test check
+
+setup:  ## Create venv and install all dependencies (Python 3.11+)
+	python3.12 -m venv .venv
+	$(PIP) install --upgrade pip
+	$(PIP) install -e ".[train,dev,notebook]"
+
+lint:  ## Ruff lint + format check
+	$(PY) -m ruff check .
+	$(PY) -m ruff format --check .
+
+format:  ## Auto-format and fix lint issues
+	$(PY) -m ruff format .
+	$(PY) -m ruff check --fix .
+
+typecheck:
+	$(PY) -m mypy
+
+test:
+	$(PY) -m pytest
+
+check: lint typecheck test  ## Everything CI runs
