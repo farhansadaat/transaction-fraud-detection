@@ -51,3 +51,7 @@ serve:  ## Run the API locally on :8000 (docs at /docs)
 
 benchmark:  ## Latency benchmark against a running API (writes reports/latency.json)
 	$(PY) -m fraud.api.benchmark --url http://127.0.0.1:8000 --n 1000
+
+.PHONY: eda
+eda:  ## Re-execute the EDA notebook in place
+	$(PY) -m jupyter nbconvert --to notebook --execute --inplace notebooks/01_eda.ipynb
