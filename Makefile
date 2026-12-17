@@ -23,3 +23,8 @@ test:
 	$(PY) -m pytest
 
 check: lint typecheck test  ## Everything CI runs
+
+.PHONY: data
+data:  ## Download IEEE-CIS from Kaggle and build the Parquet cache
+	$(PY) -m fraud.data.download
+	$(PY) -m fraud.data.load

@@ -39,5 +39,6 @@ A: Lint (style and common bugs), type checking, and tests on every PR, so broken
 can't be merged. Tests use synthetic data so CI doesn't need private Kaggle credentials.
 
 **Q: How do you keep secrets out of the repo?**
-A: The Kaggle token lives in `~/.kaggle/kaggle.json` (outside the repo, `chmod 600`), and
+A: Kaggle auth is done once with `kaggle auth login` (OAuth; credentials cached outside the
+repo by the CLI, so my code never touches a key), and
 `kaggle.json`/`.env` are in `.gitignore` as a second safety net.
