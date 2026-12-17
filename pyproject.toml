@@ -7,7 +7,7 @@ name = "fraud"
 version = "0.1.0"
 description = "End-to-end transaction fraud detection: features, models, evaluation, and a served API."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 # Runtime dependencies needed to build features and serve predictions.
 dependencies = [
     "numpy>=2.0,<3",
@@ -50,7 +50,7 @@ where = ["src"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 extend-exclude = ["notebooks"]
 
 [tool.ruff.lint]
@@ -61,7 +61,7 @@ ignore = [
 ]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 warn_unused_ignores = true
 plugins = ["pydantic.mypy"]

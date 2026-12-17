@@ -136,7 +136,7 @@ flowchart LR
 
 ## How to run
 
-Requires Python 3.11+ and (for Docker) Docker or Colima. On macOS, LightGBM also needs
+Requires Python 3.12+ and (for Docker) Docker or Colima. On macOS, LightGBM also needs
 `brew install libomp`.
 
 ```bash

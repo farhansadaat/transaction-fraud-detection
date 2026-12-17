@@ -15,7 +15,7 @@ questions I should be able to answer. Every number here comes from `reports/metr
 - `configs/config.yaml` + `src/fraud/config.py`: every assumption (split fractions, cost
   model, hyperparameters, paths) in one YAML file, validated by Pydantic at load time.
 - `Makefile`: memorable commands; `make check` runs exactly what CI runs.
-- GitHub Actions: Ruff lint/format, strict mypy, pytest on Python 3.11 and 3.12, plus a
+- GitHub Actions: Ruff lint/format, strict mypy, pytest on Python 3.12 and 3.13, plus a
   Docker image build.
 - `src/` layout: an installable package, so notebooks, scripts, tests, and the API import
   the same code.
