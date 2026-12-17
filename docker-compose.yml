@@ -1,0 +1,39 @@
+# `docker compose up` -> API on http://localhost:8000 (docs at /docs), MLflow UI on :5001.
+# Train first (`make train`) so artifacts/model and mlflow.db exist.
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - type: bind
+        source: ./artifacts/model
+        target: /app/artifacts/model
+        read_only: true
+    restart: unless-stopped
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: docker/mlflow.Dockerfile
+    ports:
+      - "5001:5000"  # host 5001: macOS AirPlay Receiver occupies port 5000
+    # MLflow records absolute artifact paths at training time, so the project folder is
+    # mounted at the same absolute path inside the container for the UI to find them.
+    volumes:
+      - type: bind
+        source: ${PWD}
+        target: ${PWD}
+    working_dir: ${PWD}
+    command:
+      - mlflow
+      - ui
+      - --backend-store-uri
+      - sqlite:///mlflow.db
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+    restart: unless-stopped

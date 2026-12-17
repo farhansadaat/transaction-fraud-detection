@@ -35,7 +35,7 @@ plt.rcParams.update(
         "axes.labelcolor": TEXT_2,
         "axes.titlecolor": TEXT,
         "axes.titlesize": 11,
-        "axes.titleweight": "semibold",
+        "axes.titleweight": "bold",
         "axes.grid": True,
         "grid.color": GRID,
         "grid.linewidth": 0.8,

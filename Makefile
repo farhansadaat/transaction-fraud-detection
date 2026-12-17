@@ -1,5 +1,8 @@
 PY ?= .venv/bin/python
 PIP ?= .venv/bin/pip
+# Import the package from src/ directly, so commands work even if macOS hides the
+# editable-install .pth file (Python skips hidden .pth files).
+export PYTHONPATH := $(CURDIR)/src
 
 .PHONY: setup lint format typecheck test check
 
@@ -35,8 +38,8 @@ data:  ## Download IEEE-CIS from Kaggle and build the Parquet cache
 train:  ## Train all models, pick threshold, write reports/, register best model in MLflow
 	MLFLOW_DISABLE_AGENT_HINT=1 $(PY) -m fraud.models.train
 
-mlflow-ui:  ## Browse experiments at http://127.0.0.1:5000
-	$(PY) -m mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
+mlflow-ui:  ## Browse experiments at http://127.0.0.1:5001 (5000 is taken by macOS AirPlay)
+	$(PY) -m mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5001
 
 .PHONY: explain
 explain:  ## SHAP global importance + example explanation on a test sample

@@ -35,3 +35,11 @@ jobs:
       - name: Pytest
         # Tests use small synthetic data, so CI never needs Kaggle credentials.
         run: pytest --cov=fraud --cov-report=term-missing
+
+  docker:
+    # Make sure the serving image still builds (the model itself is mounted at runtime).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -f docker/api.Dockerfile -t fraud-api:ci .
