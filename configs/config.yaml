@@ -11,10 +11,11 @@ paths:
   figures_dir: reports/figures
 
 data:
-  kaggle_competition: ieee-fraud-detection
-  target: isFraud
-  time_col: TransactionDT
-  id_col: TransactionID
+  # ULB "Credit Card Fraud Detection": public Kaggle dataset, downloadable without login.
+  kaggle_dataset: mlg-ulb/creditcardfraud
+  target: Class
+  time_col: Time
+  id_col: TransactionID  # row number added at load time (the raw file has no ID)
 
 split:
   # Chronological split by transaction time: earliest 70% train, next 15% validation,
@@ -23,8 +24,9 @@ split:
   valid_frac: 0.15
 
 cost:
-  # ASSUMPTIONS (documented in README). Missed fraud costs the transaction amount
-  # plus a chargeback/handling fee; a false alarm costs a fixed review + customer-friction cost.
+  # ASSUMPTIONS (documented in README), in EUR (the dataset's currency). Missed fraud costs
+  # the transaction amount plus a chargeback/handling fee; a false alarm costs a fixed
+  # review + customer-friction cost.
   chargeback_fee: 20.0
   false_positive_cost: 5.0
 
@@ -32,12 +34,12 @@ models:
   # Logistic regression baseline: L2 regularization strength (scikit-learn >= 1.10 `alpha`,
   # equivalent to the older C = 1 / alpha = 0.1).
   logreg_alpha: 10.0
-  # LightGBM: sensible defaults for ~400k rows, not tuned (see README "Future work").
+  # LightGBM: conservative defaults (few frauds -> small trees), not tuned (README "Future work").
   lgbm_params:
     objective: binary
     learning_rate: 0.03
-    num_leaves: 64
-    min_child_samples: 100
+    num_leaves: 31
+    min_child_samples: 50
     feature_fraction: 0.7
     bagging_fraction: 0.8
     bagging_freq: 1

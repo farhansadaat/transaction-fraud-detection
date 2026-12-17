@@ -1,8 +1,4 @@
-"""Load the raw IEEE-CIS CSVs into one memory-efficient table, cached as Parquet.
-
-The raw training data is ~590k transactions x ~430 columns. Reading it with default
-float64 dtypes needs several GB of RAM; downcasting to float32 and storing strings as
-categoricals roughly halves that, and the Parquet cache makes later loads take seconds.
+"""Load the raw CSV into a typed table, cached as Parquet.
 
 Usage:
     python -m fraud.data.load      # builds data/processed/transactions.parquet
@@ -17,35 +13,27 @@ import numpy as np
 import pandas as pd
 
 from fraud.config import load_config
+from fraud.features.schema import AMOUNT_COL, ID_COL, PCA_COLS, TARGET_COL, TIME_COL
 
 PARQUET_NAME = "transactions.parquet"
 
 
-def _shrink(df: pd.DataFrame) -> pd.DataFrame:
-    """Downcast float64 -> float32 and convert string columns to ``category``."""
-    out = df.copy()
-    for col in out.columns:
-        dtype = out[col].dtype
-        if dtype == np.float64:
-            out[col] = out[col].astype(np.float32)
-        elif not pd.api.types.is_numeric_dtype(dtype):
-            out[col] = out[col].astype("category")
-    return out
+def build_transactions_table(raw_dir: Path) -> pd.DataFrame:
+    """Read ``creditcard.csv``, add a stable row ID, and set compact dtypes.
 
-
-def build_transactions_table(raw_dir: Path, id_col: str = "TransactionID") -> pd.DataFrame:
-    """Read transaction + identity CSVs and left-join identity onto transactions.
-
-    Only ~1/4 of transactions have identity (device/browser) rows, so a left join keeps
-    every transaction and leaves identity columns missing where absent.
+    The raw file has no transaction ID; the row number (file order is time order) is
+    used as one so that transactions sharing a timestamp have a deterministic order.
     """
-    tx = pd.read_csv(raw_dir / "train_transaction.csv", engine="pyarrow")
-    ident = pd.read_csv(raw_dir / "train_identity.csv", engine="pyarrow")
-    # Identity columns are named id-01 in some releases and id_01 in others; normalize.
-    ident.columns = [c.replace("-", "_") for c in ident.columns]
-    df = tx.merge(ident, on=id_col, how="left", validate="one_to_one")
-    df["has_identity"] = df[id_col].isin(ident[id_col]).astype(np.int8)
-    return _shrink(df)
+    df = pd.read_csv(raw_dir / "creditcard.csv", engine="pyarrow")
+    df.insert(0, ID_COL, np.arange(len(df), dtype=np.int64))
+    return df.astype(
+        {
+            TIME_COL: np.float64,
+            AMOUNT_COL: np.float64,
+            TARGET_COL: np.int8,
+            **dict.fromkeys(PCA_COLS, np.float32),
+        }
+    )
 
 
 def load_transactions(
@@ -65,14 +53,13 @@ def load_transactions(
 
 
 def main() -> None:
-    """Build the Parquet cache from the raw CSVs."""
+    """Build the Parquet cache from the raw CSV."""
     cfg = load_config()
-    df = build_transactions_table(cfg.paths.raw_dir, cfg.data.id_col)
+    df = build_transactions_table(cfg.paths.raw_dir)
     cfg.paths.processed_dir.mkdir(parents=True, exist_ok=True)
     out = cfg.paths.processed_dir / PARQUET_NAME
     df.to_parquet(out, index=False)
-    mem_mb = df.memory_usage(deep=True).sum() / 1e6
-    print(f"Wrote {out}: {len(df):,} rows x {df.shape[1]} cols ({mem_mb:,.0f} MB in memory)")
+    print(f"Wrote {out}: {len(df):,} rows x {df.shape[1]} cols")
 
 
 if __name__ == "__main__":

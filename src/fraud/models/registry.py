@@ -18,7 +18,7 @@ from mlflow.tracking import MlflowClient
 from mlflow.types import ColSpec, Schema, TensorSpec
 
 import fraud
-from fraud.features.schema import CATEGORICAL_COLS, RAW_INPUT_COLS
+from fraud.features.schema import RAW_INPUT_COLS
 from fraud.models.bundle import ModelBundle
 
 CHAMPION_ALIAS = "champion"
@@ -41,15 +41,8 @@ class FraudPyfunc(PythonModel):
 
 
 def input_signature() -> ModelSignature:
-    """Explicit input schema: every raw field optional, numerics as double, categoricals as string.
-
-    Inferring the schema from a few example rows would wrongly mark fields as required
-    whenever the examples happen to have no missing values.
-    """
-    cols: list[ColSpec | TensorSpec] = [
-        ColSpec("string" if c in CATEGORICAL_COLS else "double", c, required=False)
-        for c in RAW_INPUT_COLS
-    ]
+    """Explicit input schema: Time, Amount, and V1-V28 as doubles."""
+    cols: list[ColSpec | TensorSpec] = [ColSpec("double", c) for c in RAW_INPUT_COLS]
     outputs = Schema([ColSpec("double", "fraud_probability"), ColSpec("string", "decision")])
     return ModelSignature(inputs=Schema(cols), outputs=outputs)
 
@@ -65,7 +58,7 @@ def log_and_register(bundle_dir: Path, registered_name: str, input_example: pd.D
         python_model=FraudPyfunc(),
         artifacts={"bundle": str(bundle_dir)},
         code_paths=[str(Path(fraud.__file__).parent)],
-        pip_requirements=["lightgbm", "pandas", "numpy", "pyarrow", "scikit-learn", "pydantic"],
+        pip_requirements=["lightgbm", "pandas", "numpy", "scikit-learn", "pydantic"],
         signature=input_signature(),
         input_example=input_example,
         registered_model_name=registered_name,

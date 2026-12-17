@@ -3,7 +3,7 @@
 import mlflow
 import pandas as pd
 
-from fraud.features.schema import CATEGORICAL_COLS, RAW_INPUT_COLS
+from fraud.features.schema import RAW_INPUT_COLS
 from fraud.models.bundle import ModelBundle
 from fraud.models.gbm import undersample
 from fraud.models.registry import CHAMPION_ALIAS
@@ -32,7 +32,7 @@ def test_saved_model_loads_and_predicts(trained: TrainedModel) -> None:
         assert 0.0 <= p.fraud_probability <= 1.0
         assert p.decision == ("flag" if p.fraud_probability >= bundle.threshold else "approve")
         assert len(p.top_features) == 3
-        assert p.top_features[0].feature in bundle.pipeline.feature_names
+        assert p.top_features[0].feature in bundle.metadata["feature_names"]
 
 
 def test_registered_champion_model_predicts(trained: TrainedModel) -> None:
@@ -40,8 +40,7 @@ def test_registered_champion_model_predicts(trained: TrainedModel) -> None:
     mlflow.set_tracking_uri(cfg.mlflow.tracking_uri)
     model = mlflow.pyfunc.load_model(f"models:/{cfg.mlflow.registered_model_name}@{CHAMPION_ALIAS}")
     raw = make_synthetic_transactions(n=4, seed=7)[list(RAW_INPUT_COLS)]
-    numeric = [c for c in raw.columns if c not in CATEGORICAL_COLS]
-    out = model.predict(raw.astype(dict.fromkeys(numeric, "float64")))
+    out = model.predict(raw.astype("float64"))
     assert list(out.columns) == ["fraud_probability", "decision"]
     assert len(out) == 4
 

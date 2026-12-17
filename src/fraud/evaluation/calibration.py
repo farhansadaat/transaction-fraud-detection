@@ -1,14 +1,13 @@
-"""Probability calibration.
+"""Probability calibration (Platt scaling) and calibration error.
 
-Class weighting and undersampling deliberately make the model over-predict fraud during
-training, so raw scores are *rankings*, not probabilities. If the API returns
-"fraud_probability = 0.8", 80% of such transactions should actually be fraud.
-Isotonic regression learns a monotone mapping from raw score to observed fraud rate on
-held-out data; because it is monotone, it preserves the ranking (ROC-AUC unchanged) and
-only fixes the probability scale.
+Class weighting and undersampling deliberately make a model over-predict fraud, so raw
+scores are *rankings*, not probabilities. If the API returns "fraud_probability = 0.8",
+about 80% of such transactions should actually be fraud.
 
-The fitted mapping is stored as two arrays and applied with linear interpolation, so the
-API needs no pickled scikit-learn object.
+Platt scaling fits ``p = sigmoid(a * logit(score) + b)`` on held-out data. With only two
+parameters it is stable even with the few dozen frauds in our validation split, where
+isotonic regression (a free-form step function) would overfit. It is monotone, so the
+ranking (and ROC-AUC) is unchanged; only the probability scale is fixed.
 """
 
 from __future__ import annotations
@@ -17,36 +16,43 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from sklearn.isotonic import IsotonicRegression
+from sklearn.linear_model import LogisticRegression
+
+_EPS = 1e-7
 
 
-class IsotonicCalibrator:
-    """Monotone score -> probability mapping, serializable as plain lists."""
+def _logit(scores: ArrayLike) -> NDArray[np.float64]:
+    p = np.clip(np.asarray(scores, dtype=np.float64), _EPS, 1 - _EPS)
+    result: NDArray[np.float64] = np.log(p / (1 - p))
+    return result
 
-    def __init__(self) -> None:
-        self.x: NDArray[np.float64] = np.array([0.0, 1.0])
-        self.y: NDArray[np.float64] = np.array([0.0, 1.0])
 
-    def fit(self, scores: ArrayLike, y_true: ArrayLike) -> IsotonicCalibrator:
-        iso = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0)
-        iso.fit(np.asarray(scores, dtype=float), np.asarray(y_true, dtype=float))
-        self.x = np.asarray(iso.X_thresholds_, dtype=float)
-        self.y = np.asarray(iso.y_thresholds_, dtype=float)
+class PlattCalibrator:
+    """Two-parameter sigmoid mapping from raw score to calibrated probability."""
+
+    def __init__(self, a: float = 1.0, b: float = 0.0) -> None:
+        self.a = a
+        self.b = b
+
+    def fit(self, scores: ArrayLike, y_true: ArrayLike) -> PlattCalibrator:
+        # Unregularized (alpha=0): the maximum-likelihood a and b.
+        lr = LogisticRegression(alpha=0.0)
+        lr.fit(_logit(scores).reshape(-1, 1), np.asarray(y_true))
+        self.a = float(lr.coef_[0, 0])
+        self.b = float(lr.intercept_[0])
         return self
 
     def transform(self, scores: ArrayLike) -> NDArray[np.float64]:
-        result: NDArray[np.float64] = np.interp(np.asarray(scores, dtype=float), self.x, self.y)
+        z = self.a * _logit(scores) + self.b
+        result: NDArray[np.float64] = 1.0 / (1.0 + np.exp(-z))
         return result
 
     def to_dict(self) -> dict[str, Any]:
-        return {"x": self.x.tolist(), "y": self.y.tolist()}
+        return {"a": self.a, "b": self.b}
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> IsotonicCalibrator:
-        cal = cls()
-        cal.x = np.asarray(d["x"], dtype=float)
-        cal.y = np.asarray(d["y"], dtype=float)
-        return cal
+    def from_dict(cls, d: dict[str, Any]) -> PlattCalibrator:
+        return cls(a=float(d["a"]), b=float(d["b"]))
 
 
 def reliability_table(

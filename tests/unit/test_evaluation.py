@@ -4,8 +4,13 @@ import numpy as np
 import pytest
 
 from fraud.config import CostConfig
-from fraud.evaluation.calibration import IsotonicCalibrator, expected_calibration_error
-from fraud.evaluation.metrics import ranking_metrics, threshold_for_recall, threshold_metrics
+from fraud.evaluation.calibration import PlattCalibrator, expected_calibration_error
+from fraud.evaluation.metrics import (
+    bootstrap_ci,
+    ranking_metrics,
+    threshold_for_recall,
+    threshold_metrics,
+)
 from fraud.evaluation.threshold import baseline_costs, cost_curve, total_cost
 
 COST = CostConfig(chargeback_fee=20.0, false_positive_cost=5.0)
@@ -56,13 +61,24 @@ def test_cost_curve_prefers_catching_expensive_fraud() -> None:
     assert curve.best_cost == 10.0
 
 
-def test_isotonic_calibration_fixes_inflated_scores_and_roundtrips() -> None:
+def test_platt_calibration_fixes_inflated_scores_and_roundtrips() -> None:
     rng = np.random.default_rng(0)
-    true_p = rng.uniform(0, 0.2, size=20_000)
-    y = (rng.random(20_000) < true_p).astype(int)
-    inflated = np.sqrt(true_p)  # monotone distortion, like class weighting
-    cal = IsotonicCalibrator().fit(inflated, y)
+    true_p = rng.uniform(0.0005, 0.05, size=50_000)
+    y = (rng.random(50_000) < true_p).astype(int)
+    inflated = 1 / (1 + np.exp(-(np.log(true_p / (1 - true_p)) + 3)))  # like class weighting
+    cal = PlattCalibrator().fit(inflated, y)
     fixed = cal.transform(inflated)
     assert expected_calibration_error(y, fixed) < expected_calibration_error(y, inflated) / 5
-    restored = IsotonicCalibrator.from_dict(cal.to_dict())
+    assert cal.a == pytest.approx(1.0, abs=0.2)  # recovers the shift: slope ~1, intercept ~-3
+    assert cal.b == pytest.approx(-3.0, abs=0.6)
+    restored = PlattCalibrator.from_dict(cal.to_dict())
     np.testing.assert_allclose(restored.transform(inflated), fixed)
+
+
+def test_bootstrap_ci_brackets_point_estimate() -> None:
+    rng = np.random.default_rng(1)
+    y = (rng.random(2_000) < 0.1).astype(int)
+    p = np.clip(y * 0.3 + rng.random(2_000) * 0.7, 0, 1)
+    point = ranking_metrics(y, p)["pr_auc"]
+    lo, hi = bootstrap_ci(y, p, lambda a, b: ranking_metrics(a, b)["pr_auc"], n_boot=200)
+    assert lo < point < hi

@@ -1,7 +1,7 @@
-"""Download the IEEE-CIS competition files from Kaggle.
+"""Download the ULB credit-card fraud dataset (a public dataset hosted on Kaggle).
 
-Authentication is handled entirely by the Kaggle CLI (run ``.venv/bin/kaggle auth login``
-once, or provide a token via ``~/.kaggle/``); this module never reads or handles keys.
+It is a plain public dataset, not a competition: the Kaggle CLI downloads it without an
+account, API key, or rules agreement.
 
 Usage:
     python -m fraud.data.download
@@ -17,15 +17,14 @@ from pathlib import Path
 
 from fraud.config import load_config
 
-# Only the labeled files are needed; Kaggle's test files have no labels.
-REQUIRED_FILES = ("train_transaction.csv", "train_identity.csv")
+REQUIRED_FILE = "creditcard.csv"
 
 
-def download_competition(competition: str, raw_dir: Path) -> None:
-    """Download and unzip the required competition CSVs into ``raw_dir`` (idempotent)."""
+def download_dataset(dataset: str, raw_dir: Path) -> None:
+    """Download and unzip the dataset CSV into ``raw_dir`` (idempotent)."""
     raw_dir.mkdir(parents=True, exist_ok=True)
-    if all((raw_dir / name).exists() for name in REQUIRED_FILES):
-        print(f"Data already present in {raw_dir}; skipping download.")
+    if (raw_dir / REQUIRED_FILE).exists():
+        print(f"{REQUIRED_FILE} already present in {raw_dir}; skipping download.")
         return
 
     # Prefer the CLI installed next to the running interpreter (works without activating the venv).
@@ -34,45 +33,29 @@ def download_competition(competition: str, raw_dir: Path) -> None:
     if kaggle_cli is None:
         sys.exit("Kaggle CLI not found. Install dependencies with `make setup`.")
 
-    for name in REQUIRED_FILES:
-        result = subprocess.run(
-            [
-                kaggle_cli,
-                "competitions",
-                "download",
-                "-c",
-                competition,
-                "-f",
-                name,
-                "-p",
-                str(raw_dir),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            sys.exit(
-                f"Kaggle download failed:\n{result.stderr or result.stdout}\n"
-                "Log in once with `.venv/bin/kaggle auth login`, and accept the competition "
-                f"rules at https://www.kaggle.com/competitions/{competition}/rules"
-            )
+    result = subprocess.run(
+        [kaggle_cli, "datasets", "download", dataset, "-p", str(raw_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        sys.exit(f"Kaggle download failed:\n{result.stderr or result.stdout}")
 
     for archive in raw_dir.glob("*.zip"):
         with zipfile.ZipFile(archive) as zf:
             zf.extractall(raw_dir)
         archive.unlink()
 
-    missing = [n for n in REQUIRED_FILES if not (raw_dir / n).exists()]
-    if missing:
-        sys.exit(f"Download finished but files are missing: {missing}")
-    print(f"Downloaded {', '.join(REQUIRED_FILES)} to {raw_dir}")
+    if not (raw_dir / REQUIRED_FILE).exists():
+        sys.exit(f"Download finished but {REQUIRED_FILE} is missing.")
+    print(f"Downloaded {REQUIRED_FILE} to {raw_dir}")
 
 
 def main() -> None:
     """CLI entry point."""
     cfg = load_config()
-    download_competition(cfg.data.kaggle_competition, cfg.paths.raw_dir)
+    download_dataset(cfg.data.kaggle_dataset, cfg.paths.raw_dir)
 
 
 if __name__ == "__main__":

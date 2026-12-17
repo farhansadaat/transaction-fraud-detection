@@ -29,7 +29,7 @@ from numpy.typing import NDArray
 from fraud.config import load_config
 from fraud.data.load import load_transactions
 from fraud.data.split import time_split
-from fraud.features.pipeline import add_stateless_and_history_features
+from fraud.features.row import build_features
 from fraud.features.schema import ID_COL, RAW_INPUT_COLS, TARGET_COL, TIME_COL
 from fraud.models.bundle import ModelBundle
 
@@ -46,15 +46,10 @@ def global_importance(values: NDArray[np.float64], names: list[str]) -> pd.DataF
     return imp.sort_values("mean_abs_shap", ascending=False, ignore_index=True)
 
 
-def _explanation(values: NDArray[np.float64], base: float, X: pd.DataFrame) -> shap.Explanation:
-    # shap's plots need numeric data; show categoricals by their integer code.
-    data = X.apply(lambda s: s.cat.codes if isinstance(s.dtype, pd.CategoricalDtype) else s)
-    return shap.Explanation(
-        values=values,
-        base_values=np.full(len(X), base),
-        data=data.to_numpy(dtype=float),
-        feature_names=list(X.columns),
-    )
+def _save_current(path: Path) -> Path:
+    plt.savefig(path, bbox_inches="tight", dpi=150)
+    plt.close("all")
+    return path
 
 
 def write_report(
@@ -63,13 +58,18 @@ def write_report(
     y: pd.Series,
     out_dir: Path,
     figures_dir: Path,
-    max_display: int = 20,
+    max_display: int = 15,
 ) -> dict[str, Path]:
-    """Compute SHAP on ``X`` and write importance CSV, plots, and example explanations."""
+    """Compute SHAP on ``X`` and write importance CSV, plots, and an example explanation."""
     out_dir.mkdir(parents=True, exist_ok=True)
     figures_dir.mkdir(parents=True, exist_ok=True)
     values, base = shap_values(bundle, X)
-    expl = _explanation(values, base, X)
+    expl = shap.Explanation(
+        values=values,
+        base_values=np.full(len(X), base),
+        data=X.to_numpy(dtype=float),
+        feature_names=list(X.columns),
+    )
     paths: dict[str, Path] = {}
 
     imp = global_importance(values, list(X.columns))
@@ -78,45 +78,37 @@ def write_report(
 
     plt.figure()
     shap.plots.bar(expl, max_display=max_display, show=False)
-    plt.title("Global importance: mean |SHAP| (log-odds), test sample")
-    paths["bar"] = figures_dir / "shap_importance_bar.png"
-    plt.savefig(paths["bar"], bbox_inches="tight", dpi=150)
-    plt.close("all")
+    plt.title("Global importance: mean |SHAP| (log-odds), test split")
+    paths["bar"] = _save_current(figures_dir / "shap_importance_bar.png")
 
     plt.figure()
     shap.plots.beeswarm(expl, max_display=max_display, show=False)
     plt.title("SHAP value per transaction (color = feature value)")
-    paths["beeswarm"] = figures_dir / "shap_beeswarm.png"
-    plt.savefig(paths["beeswarm"], bbox_inches="tight", dpi=150)
-    plt.close("all")
+    paths["beeswarm"] = _save_current(figures_dir / "shap_beeswarm.png")
 
-    # Per-prediction: the highest-scored actual fraud in the sample.
-    probs = bundle.calibrator.transform(np.asarray(bundle.booster.predict(X), dtype=float))
+    # Per-prediction: the highest-scored actual fraud.
+    probs = bundle.calibrator.transform(bundle.raw_scores(X))
     fraud_pos = np.flatnonzero(y.to_numpy() == 1)
     i = int(fraud_pos[np.argmax(probs[fraud_pos])]) if fraud_pos.size else int(np.argmax(probs))
     plt.figure()
     shap.plots.waterfall(expl[i], max_display=12, show=False)
-    plt.title(f"Why this transaction was scored p(fraud)={probs[i]:.3f}")
-    paths["waterfall"] = figures_dir / "shap_waterfall_example.png"
-    plt.savefig(paths["waterfall"], bbox_inches="tight", dpi=150)
-    plt.close("all")
+    plt.title(f"Why this transaction scored p(fraud) = {probs[i]:.3f}")
+    paths["waterfall"] = _save_current(figures_dir / "shap_waterfall_example.png")
     return paths
 
 
-def main(sample_size: int = 20_000) -> None:
-    """Explain the trained bundle on a random sample of the test split."""
+def main() -> None:
+    """Explain the trained bundle on the full test split."""
     os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
     cfg = load_config()
     bundle = ModelBundle.load(cfg.paths.artifacts_dir / "model")
     df = load_transactions(cfg.paths.processed_dir, [ID_COL, TARGET_COL, *RAW_INPUT_COLS])
-    feats = add_stateless_and_history_features(df)
-    test = time_split(feats, TIME_COL, cfg.split.train_frac, cfg.split.valid_frac).test
-    test = test.sample(n=min(sample_size, len(test)), random_state=cfg.seed)
-    X = bundle.pipeline.transform(test)
+    test = time_split(df, TIME_COL, cfg.split.train_frac, cfg.split.valid_frac).test
+    X = build_features(test)
 
     paths = write_report(bundle, X, test[TARGET_COL], cfg.paths.reports_dir, cfg.paths.figures_dir)
     top = pd.read_csv(paths["importance_csv"]).head(10)
-    print("Top 10 features by mean |SHAP| (test sample):")
+    print("Top 10 features by mean |SHAP| (test split):")
     print(top.to_string(index=False))
 
     mlflow.set_tracking_uri(cfg.mlflow.tracking_uri)

@@ -53,9 +53,11 @@ def test_predict_single(client: TestClient) -> None:
     assert float(r.headers["X-Process-Time-Ms"]) > 0
 
 
-def test_predict_with_only_required_fields(client: TestClient) -> None:
-    minimal = {"TransactionDT": 100.0, "TransactionAmt": 10.0, "ProductCD": "C", "card1": 1}
-    assert client.post("/predict", json=minimal).status_code == 200
+def test_transaction_id_is_optional(client: TestClient) -> None:
+    body = {k: v for k, v in EXAMPLE_TRANSACTION.items() if k != "TransactionID"}
+    r = client.post("/predict", json=body)
+    assert r.status_code == 200
+    assert r.json()["transaction_id"] is None
 
 
 def test_api_matches_direct_bundle_prediction(client: TestClient, trained: TrainedModel) -> None:
@@ -71,7 +73,7 @@ def test_api_matches_direct_bundle_prediction(client: TestClient, trained: Train
 
 
 def test_predict_batch(client: TestClient) -> None:
-    txns = [_txn(TransactionID=i, TransactionAmt=10.0 * (i + 1)) for i in range(3)]
+    txns = [_txn(TransactionID=i, Amount=10.0 * (i + 1)) for i in range(3)]
     r = client.post("/predict/batch", json={"transactions": txns})
     assert r.status_code == 200
     preds = r.json()["predictions"]
@@ -81,11 +83,12 @@ def test_predict_batch(client: TestClient) -> None:
 @pytest.mark.parametrize(
     "bad",
     [
-        _txn(TransactionAmt=-5),  # amount must be positive
-        _txn(ProductCD="Z"),  # unknown product
-        _txn(C1=-1),  # counts are non-negative
+        _txn(Amount=-5),  # amount must be non-negative
+        _txn(Time=-1),  # time must be non-negative
+        _txn(V3=1e30),  # absurd PCA component
+        _txn(V4="abc"),  # wrong type
         _txn(unexpected_field=1),  # typos are rejected, not silently ignored
-        {k: v for k, v in EXAMPLE_TRANSACTION.items() if k != "card1"},  # required
+        {k: v for k, v in EXAMPLE_TRANSACTION.items() if k != "V14"},  # required
     ],
 )
 def test_invalid_input_rejected(client: TestClient, bad: dict[str, Any]) -> None:

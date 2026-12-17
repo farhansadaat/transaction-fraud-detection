@@ -12,10 +12,11 @@ Accuracy is meaningless here (predicting "never fraud" is ~96% accurate), so we 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 
 
@@ -81,3 +82,29 @@ def threshold_for_recall(y_true: ArrayLike, scores: ArrayLike, target_recall: fl
         raise ValueError("No positive examples.")
     k = int(np.ceil(target_recall * fraud_scores.size))
     return float(fraud_scores[max(k, 1) - 1])
+
+
+def bootstrap_ci(
+    y_true: ArrayLike,
+    scores: ArrayLike,
+    metric: Callable[[NDArray[np.int64], NDArray[np.float64]], float],
+    n_boot: int = 1_000,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> tuple[float, float]:
+    """Percentile bootstrap confidence interval for a metric.
+
+    With only tens of frauds in a test split, a single PR-AUC number can move a lot by
+    chance; resampling transactions with replacement shows how much.
+    """
+    y = np.asarray(y_true).astype(np.int64)
+    p = np.asarray(scores, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+    stats = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, len(y), size=len(y))
+        if np.unique(y[idx]).size < 2:  # resample lacks one class; metric undefined
+            continue
+        stats.append(metric(y[idx], p[idx]))
+    lo, hi = np.quantile(stats, [alpha / 2, 1 - alpha / 2])
+    return float(lo), float(hi)

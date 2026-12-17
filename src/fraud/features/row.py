@@ -1,7 +1,11 @@
-"""Row-level features derived from a transaction's own fields (no history needed).
+"""Feature construction shared by training, evaluation, and the API.
 
-``TransactionDT`` is seconds from an undisclosed reference time, so we can recover
-hour-of-day and a *relative* day-of-week, but not real calendar dates.
+Every feature is computed from the transaction itself, so there is no fitted state and
+nothing that can differ between training and serving: the API calls this same function.
+
+Why no per-card history features? This dataset has no card or customer identifier, so
+"how unusual is this amount *for this card*" cannot be computed. That is the main
+limitation of the dataset (see README).
 """
 
 from __future__ import annotations
@@ -9,44 +13,34 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from fraud.features.encoding import as_str
-from fraud.features.schema import AMOUNT_COL, SECONDS_PER_DAY, TIME_COL
+from fraud.features.schema import AMOUNT_COL, PCA_COLS, TIME_COL
 
-ROW_FEATURES: tuple[str, ...] = ("hour", "day_of_week", "amt_log", "amt_cents", "uid")
+SECONDS_PER_HOUR = 3_600
+DERIVED_FEATURES: tuple[str, ...] = ("hour", "amt_log", "amt_cents")
+FEATURE_NAMES: tuple[str, ...] = (*PCA_COLS, AMOUNT_COL, *DERIVED_FEATURES)
 
 
-def add_row_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Add time, amount, and card-identity features computed from each row alone.
+def build_features(raw: pd.DataFrame) -> pd.DataFrame:
+    """Raw transactions -> model matrix with a fixed column order.
 
-    Features:
-        hour, day_of_week: fraud rates vary by time of day/week.
-        amt_log: amounts are heavy-tailed; log compresses them (helps linear models).
-        amt_cents: the fractional part of the amount. Non-zero cents in "round" products
-            can indicate currency conversion, i.e. a foreign card.
-        uid: a proxy for "the same card holder". IEEE-CIS has no customer ID, but
-            ``D1`` is "days since the card was first used", so ``day - D1`` is the card's
-            first-use day, a value that stays fixed for one card across transactions.
-            Combined with card number (card1) and billing region (addr1), this
-            approximates a unique card account.
+    Derived features:
+        hour: hour of day, assuming the file starts at midnight (the transaction volume
+            dip ~1-7h into each day supports this; see the EDA notebook). Fraud is
+            relatively more common at night, when legitimate volume is low.
+        amt_log: log(1 + amount); amounts are heavy-tailed, which matters for the
+            linear baseline (trees are invariant to monotone transforms).
+        amt_cents: fractional part of the amount; e.g. round test charges of 1.00 vs
+            converted amounts like 1.37.
 
-    Returns:
-        A copy of ``df`` with the new columns appended.
+    ``Time`` itself is *not* a feature: it only counts seconds from the start of the file,
+    so a model using it would learn "when in this particular 48-hour window", which does
+    not generalize to future data.
     """
-    out = df.copy()
-    seconds = out[TIME_COL].astype("float64")
-    day = (seconds // SECONDS_PER_DAY).astype("float64")
-    out["hour"] = (seconds // 3600) % 24
-    out["day_of_week"] = day % 7
-
-    amt = out[AMOUNT_COL].astype("float64")
-    out["amt_log"] = np.log1p(amt)
-    out["amt_cents"] = (amt - np.floor(amt)).round(3)
-
-    first_use_day = day - out["D1"].astype("float64")
-    out["uid"] = _as_key(out["card1"]) + "_" + _as_key(out["addr1"]) + "_" + _as_key(first_use_day)
-    return out
-
-
-def _as_key(s: pd.Series) -> pd.Series:
-    """Render numeric IDs as stable strings ("12.0" and 12 -> "12"; missing -> "NA")."""
-    return as_str(pd.to_numeric(s, errors="coerce")).fillna("NA")
+    seconds = raw[TIME_COL].astype("float64")
+    amount = raw[AMOUNT_COL].astype("float64")
+    out = raw[list(PCA_COLS)].astype("float64").copy()
+    out[AMOUNT_COL] = amount
+    out["hour"] = (seconds // SECONDS_PER_HOUR) % 24
+    out["amt_log"] = np.log1p(amount)
+    out["amt_cents"] = (amount - np.floor(amount)).round(2)
+    return out[list(FEATURE_NAMES)]

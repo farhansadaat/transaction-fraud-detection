@@ -4,14 +4,12 @@ Usage:
     python -m fraud.models.train          # or: make train
 
 Steps (each model is a nested MLflow run under one parent run):
-1. Build features (row + point-in-time aggregates) on the full chronological history.
-2. Time-split 70/15/15; fit encoders on train only.
-3. Train a logistic-regression baseline and LightGBM with 3 imbalance strategies.
-4. Select the LightGBM variant with the best **validation** PR-AUC.
-5. Calibrate it (isotonic, on validation) and pick the cost-minimizing threshold on
-   validation.
-6. Report everything once on the untouched **test** split; save figures, a results
-   table, and the serving bundle; register the bundle in the MLflow model registry.
+1. Build features and split 70/15/15 by time.
+2. Train a logistic-regression baseline and LightGBM with 3 imbalance strategies.
+3. Select the LightGBM variant with the best **validation** PR-AUC.
+4. Calibrate it (Platt scaling) and pick the cost-minimizing threshold, both on validation.
+5. Report everything once on the untouched **test** split (with bootstrap 95% CIs); save
+   figures, a results table, and the serving bundle; register it in the MLflow registry.
 """
 
 from __future__ import annotations
@@ -25,12 +23,18 @@ from typing import Any
 import mlflow
 import numpy as np
 import pandas as pd
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 from fraud.config import Config, load_config
 from fraud.data.load import load_transactions
 from fraud.data.split import time_split
-from fraud.evaluation.calibration import IsotonicCalibrator, expected_calibration_error
-from fraud.evaluation.metrics import ranking_metrics, threshold_for_recall, threshold_metrics
+from fraud.evaluation.calibration import PlattCalibrator, expected_calibration_error
+from fraud.evaluation.metrics import (
+    bootstrap_ci,
+    ranking_metrics,
+    threshold_for_recall,
+    threshold_metrics,
+)
 from fraud.evaluation.plots import (
     plot_calibration,
     plot_confusion_matrix,
@@ -39,8 +43,7 @@ from fraud.evaluation.plots import (
     plot_roc_curves,
 )
 from fraud.evaluation.threshold import baseline_costs, cost_curve, total_cost
-from fraud.features.aggregates import EntityStateStore
-from fraud.features.pipeline import FeaturePipeline, add_stateless_and_history_features
+from fraud.features.row import FEATURE_NAMES, build_features
 from fraud.features.schema import AMOUNT_COL, ID_COL, RAW_INPUT_COLS, TARGET_COL, TIME_COL
 from fraud.models.baseline import make_logistic_regression
 from fraud.models.bundle import ModelBundle
@@ -65,6 +68,13 @@ def _log_metrics(prefix: str, metrics: dict[str, float]) -> None:
     mlflow.log_metrics({f"{prefix}_{k}": v for k, v in metrics.items()})
 
 
+def _ci(y: pd.Series, p: np.ndarray, seed: int) -> dict[str, float]:
+    """Bootstrap 95% CIs for PR-AUC and ROC-AUC."""
+    pr = bootstrap_ci(y, p, lambda a, b: float(average_precision_score(a, b)), seed=seed)
+    roc = bootstrap_ci(y, p, lambda a, b: float(roc_auc_score(a, b)), seed=seed)
+    return {"pr_auc_lo": pr[0], "pr_auc_hi": pr[1], "roc_auc_lo": roc[0], "roc_auc_hi": roc[1]}
+
+
 def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[str, Any]:
     """Run the full training pipeline on a raw transactions frame.
 
@@ -77,14 +87,11 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
         The summary dict that is also written to ``reports/metrics.json``.
     """
     paths = cfg.paths
-    reports_dir = paths.reports_dir
     figures = paths.figures_dir
 
-    # 1-2. Features + split -------------------------------------------------------------
-    feats = add_stateless_and_history_features(df)
-    split = time_split(feats, TIME_COL, cfg.split.train_frac, cfg.split.valid_frac)
-    pipe = FeaturePipeline().fit(split.train)
-    X_tr, X_va, X_te = (pipe.transform(p) for p in (split.train, split.valid, split.test))
+    # 1. Split by time, then build features ------------------------------------------------
+    split = time_split(df, TIME_COL, cfg.split.train_frac, cfg.split.valid_frac)
+    X_tr, X_va, X_te = (build_features(p) for p in (split.train, split.valid, split.test))
     y_tr, y_va, y_te = (p[TARGET_COL].astype(int) for p in (split.train, split.valid, split.test))
     amt_va, amt_te = split.valid[AMOUNT_COL], split.test[AMOUNT_COL]
 
@@ -97,11 +104,14 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
             "n_train": len(X_tr),
             "n_valid": len(X_va),
             "n_test": len(X_te),
+            "frauds_train": int(y_tr.sum()),
+            "frauds_valid": int(y_va.sum()),
+            "frauds_test": int(y_te.sum()),
             "fraud_rate_train": float(y_tr.mean()),
             "fraud_rate_valid": float(y_va.mean()),
             "fraud_rate_test": float(y_te.mean()),
-            "valid_start_day": split.valid_start / 86_400,
-            "test_start_day": split.test_start / 86_400,
+            "valid_start_hour": split.valid_start / 3600,
+            "test_start_hour": split.test_start / 3600,
             "n_features": X_tr.shape[1],
         }
         mlflow.log_params(
@@ -113,15 +123,10 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
             }
         )
 
-        # 3a. Logistic regression baseline ----------------------------------------------
+        # 2a. Logistic regression baseline ------------------------------------------------
         with mlflow.start_run(run_name="logreg_balanced", nested=True):
             start = time.perf_counter()
-            lr = make_logistic_regression(
-                pipe.numeric_features,
-                pipe.categorical_features,
-                cfg.models.logreg_alpha,
-                seed=cfg.seed,
-            ).fit(X_tr, y_tr)
+            lr = make_logistic_regression(cfg.models.logreg_alpha).fit(X_tr, y_tr)
             secs = time.perf_counter() - start
             s_va, s_te = lr.predict_proba(X_va)[:, 1], lr.predict_proba(X_te)[:, 1]
             cand = Candidate(
@@ -129,7 +134,7 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
                 s_va,
                 s_te,
                 ranking_metrics(y_va, s_va),
-                ranking_metrics(y_te, s_te),
+                {**ranking_metrics(y_te, s_te), **_ci(y_te, s_te, cfg.seed)},
                 secs,
                 {},
             )
@@ -145,7 +150,7 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
             mlflow.log_metric("train_seconds", secs)
             candidates["logreg_balanced"] = cand
 
-        # 3b. LightGBM with each imbalance strategy -------------------------------------
+        # 2b. LightGBM with each imbalance strategy ---------------------------------------
         boosters = {}
         for strategy in IMBALANCE_STRATEGIES:
             name = f"lgbm_{strategy}"
@@ -160,7 +165,7 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
                     s_va,
                     s_te,
                     ranking_metrics(y_va, s_va),
-                    ranking_metrics(y_te, s_te),
+                    {**ranking_metrics(y_te, s_te), **_ci(y_te, s_te, cfg.seed)},
                     secs,
                     {"best_iteration": res.best_iteration, "train_rows": res.train_rows},
                 )
@@ -171,23 +176,23 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
                 candidates[name] = cand
                 boosters[name] = res.booster
 
-        # 4. Select on validation PR-AUC (never on test) --------------------------------
+        # 3. Select on validation PR-AUC (never on test) ----------------------------------
         best_name = max(boosters, key=lambda n: candidates[n].valid_metrics["pr_auc"])
         best = candidates[best_name]
 
-        # 5. Calibrate + cost-optimal threshold, both fitted on validation ---------------
-        calibrator = IsotonicCalibrator().fit(best.valid_scores, y_va)
+        # 4. Calibrate + cost-optimal threshold, both fitted on validation -----------------
+        calibrator = PlattCalibrator().fit(best.valid_scores, y_va)
         p_va = calibrator.transform(best.valid_scores)
         p_te = calibrator.transform(best.test_scores)
         curve = cost_curve(y_va, p_va, amt_va, cfg.cost)
         t_cost = curve.best_threshold
-        t_recall50 = threshold_for_recall(y_va, p_va, 0.5)
+        t_recall80 = threshold_for_recall(y_va, p_va, 0.8)
 
-        # 6. Final test-set report --------------------------------------------------------
+        # 5. Final test-set report ----------------------------------------------------------
         at = {
             "cost_optimal": threshold_metrics(y_te, p_te, t_cost),
             "default_0.5": threshold_metrics(y_te, p_te, 0.5),
-            "recall_50_on_valid": threshold_metrics(y_te, p_te, t_recall50),
+            "recall_80_on_valid": threshold_metrics(y_te, p_te, t_recall80),
         }
         test_costs = {
             **baseline_costs(y_te, amt_te, cfg.cost),
@@ -200,21 +205,16 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
             "brier_raw": ranking_metrics(y_te, best.test_scores)["brier"],
             "brier_calibrated": ranking_metrics(y_te, p_te)["brier"],
         }
-        final_test = ranking_metrics(y_te, p_te)
 
         mlflow.log_param("selected_model", best_name)
-        mlflow.log_metrics(
-            {
-                "threshold_cost_optimal": t_cost,
-                **{f"final_test_{k}": v for k, v in final_test.items()},
-            }
-        )
+        mlflow.log_metric("threshold_cost_optimal", t_cost)
         for label, m in at.items():
             _log_metrics(f"test_at_{label}", m.as_dict())
         _log_metrics("test_cost", test_costs)
         _log_metrics("test", calibration)
 
         test_scores = {c.name: c.test_scores for c in candidates.values()}
+        approve_all_valid = baseline_costs(y_va, amt_va, cfg.cost)["approve_all"]
         fig_paths = [
             plot_pr_curves(y_te, test_scores, figures / "pr_curves.png"),
             plot_roc_curves(y_te, test_scores, figures / "roc_curves.png"),
@@ -224,27 +224,19 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
                 figures / "calibration.png",
             ),
             plot_confusion_matrix(at["cost_optimal"], figures / "confusion_matrix.png"),
-            plot_cost_curve(
-                curve,
-                baseline_costs(y_va, amt_va, cfg.cost)["approve_all"],
-                figures / "cost_curve.png",
-            ),
+            plot_cost_curve(curve, approve_all_valid, figures / "cost_curve.png"),
         ]
         for fp in fig_paths:
             mlflow.log_artifact(str(fp), artifact_path="figures")
 
-        # Serving bundle: history snapshot covers *all* labeled history (no labels used).
         bundle = ModelBundle(
             booster=boosters[best_name],
-            pipeline=pipe,
             calibrator=calibrator,
-            store=EntityStateStore.from_history(feats),
             threshold=t_cost,
             metadata={
                 "model": best_name,
                 "cost_assumptions": cfg.cost.model_dump(),
-                "history_end_time": float(feats[TIME_COL].max()),
-                "feature_names": pipe.feature_names,
+                "feature_names": list(FEATURE_NAMES),
                 "mlflow_run_id": parent.info.run_id,
             },
         )
@@ -263,8 +255,8 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
                 }
                 for k, c in candidates.items()
             },
-            "final_test_calibrated": final_test,
-            "thresholds": {"cost_optimal": t_cost, "recall_50_on_valid": t_recall50},
+            "thresholds": {"cost_optimal": t_cost, "recall_80_on_valid": t_recall80},
+            "calibrator": calibrator.to_dict(),
             "test_at_threshold": {k: m.as_dict() for k, m in at.items()},
             "test_costs": test_costs,
             "calibration": calibration,
@@ -272,18 +264,15 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
             "mlflow_run_id": parent.info.run_id,
         }
         if register:
-            # Floats, not ints, in the example so MLflow's inferred schema accepts missing values.
-            example = df.loc[split.test.index[:3], list(RAW_INPUT_COLS)]
-            int_cols = example.select_dtypes("integer").columns
-            example = example.astype(dict.fromkeys(int_cols, "float64"))
+            example = df.loc[split.test.index[:3], list(RAW_INPUT_COLS)].astype("float64")
             summary["registered_version"] = log_and_register(
                 bundle_dir, cfg.mlflow.registered_model_name, example
             )
 
-        reports_dir.mkdir(parents=True, exist_ok=True)
-        metrics_path = reports_dir / "metrics.json"
+        paths.reports_dir.mkdir(parents=True, exist_ok=True)
+        metrics_path = paths.reports_dir / "metrics.json"
         metrics_path.write_text(json.dumps(summary, indent=2))
-        results_path = reports_dir / "results.md"
+        results_path = paths.reports_dir / "results.md"
         results_path.write_text(render_results_markdown(summary))
         mlflow.log_artifact(str(metrics_path))
         mlflow.log_artifact(str(results_path))
@@ -291,42 +280,46 @@ def run_training(df: pd.DataFrame, cfg: Config, register: bool = True) -> dict[s
 
 
 def render_results_markdown(s: dict[str, Any]) -> str:
-    """Render the run summary as Markdown tables (pasted into the README verbatim)."""
+    """Render the run summary as Markdown tables (copied into the README)."""
     d = s["data"]
     lines = [
         "# Results",
         "",
         "Generated by `make train` (`python -m fraud.models.train`). Do not edit by hand.",
         "",
-        f"Split (by time): train {d['n_train']:,} / valid {d['n_valid']:,} / test {d['n_test']:,} "
-        f"transactions; fraud rate {d['fraud_rate_train']:.2%} / {d['fraud_rate_valid']:.2%} / "
-        f"{d['fraud_rate_test']:.2%}. Features: {d['n_features']}.",
+        f"Split by time: train {d['n_train']:,} / valid {d['n_valid']:,} / test "
+        f"{d['n_test']:,} transactions, containing {d['frauds_train']} / {d['frauds_valid']} / "
+        f"{d['frauds_test']} frauds ({d['fraud_rate_train']:.3%} / {d['fraud_rate_valid']:.3%} / "
+        f"{d['fraud_rate_test']:.3%}). Features: {d['n_features']}.",
         "",
         "## Model comparison",
         "",
-        "| Model | Valid PR-AUC | Test PR-AUC | Test ROC-AUC | Train time (s) |",
+        "Selection uses validation PR-AUC only. Test intervals: bootstrap 95% CI.",
+        "",
+        "| Model | Valid PR-AUC | Test PR-AUC [95% CI] | Test ROC-AUC [95% CI] | Train (s) |",
         "|---|---:|---:|---:|---:|",
     ]
     for key, m in s["models"].items():
         mark = " **(selected)**" if key == s["selected_model"] else ""
+        t = m["test"]
         lines.append(
-            f"| {m['name']}{mark} | {m['valid']['pr_auc']:.4f} | {m['test']['pr_auc']:.4f} | "
-            f"{m['test']['roc_auc']:.4f} | {m['train_seconds']:.1f} |"
+            f"| {m['name']}{mark} | {m['valid']['pr_auc']:.3f} | {t['pr_auc']:.3f} "
+            f"[{t['pr_auc_lo']:.3f}, {t['pr_auc_hi']:.3f}] | {t['roc_auc']:.3f} "
+            f"[{t['roc_auc_lo']:.3f}, {t['roc_auc_hi']:.3f}] | {m['train_seconds']:.1f} |"
         )
     lines += [
         "",
-        "## Selected model on test (calibrated)",
+        "## Selected model on test, by decision threshold",
         "",
-        f"PR-AUC {s['final_test_calibrated']['pr_auc']:.4f}, "
-        f"ROC-AUC {s['final_test_calibrated']['roc_auc']:.4f}.",
+        "Thresholds are chosen on validation and applied to calibrated test probabilities.",
         "",
-        "| Threshold | Value | Precision | Recall | Alert rate | TP | FP | FN |",
+        "| Threshold rule | Value | Precision | Recall | Alert rate | TP | FP | FN |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for label, m in s["test_at_threshold"].items():
         lines.append(
             f"| {label} | {m['threshold']:.4f} | {m['precision']:.3f} | {m['recall']:.3f} | "
-            f"{m['alert_rate']:.2%} | {int(m['tp']):,} | {int(m['fp']):,} | {int(m['fn']):,} |"
+            f"{m['alert_rate']:.3%} | {int(m['tp']):,} | {int(m['fp']):,} | {int(m['fn']):,} |"
         )
     c = s["test_costs"]
     ca = s["cost_assumptions"]
@@ -335,32 +328,32 @@ def render_results_markdown(s: dict[str, Any]) -> str:
         "",
         "## Business cost on test",
         "",
-        f"Assumptions: missed fraud = amount + ${ca['chargeback_fee']:.0f} fee; "
-        f"false alarm = ${ca['false_positive_cost']:.0f}.",
+        f"Assumptions: missed fraud = amount + EUR {ca['chargeback_fee']:.0f} fee; "
+        f"false alarm = EUR {ca['false_positive_cost']:.0f}.",
         "",
-        "| Policy | Total cost |",
+        "| Policy | Total cost (EUR) |",
         "|---|---:|",
-        f"| Approve everything (no model) | ${c['approve_all']:,.0f} |",
-        f"| Block everything | ${c['block_all']:,.0f} |",
-        f"| Model @ default 0.5 | ${c['model_default_0.5']:,.0f} |",
-        f"| Model @ cost-optimal threshold | ${c['model_cost_optimal']:,.0f} |",
+        f"| Approve everything (no model) | {c['approve_all']:,.0f} |",
+        f"| Block everything | {c['block_all']:,.0f} |",
+        f"| Model @ default 0.5 | {c['model_default_0.5']:,.0f} |",
+        f"| Model @ cost-optimal threshold | {c['model_cost_optimal']:,.0f} |",
         "",
-        f"Cost reduction vs. no model: ${saved:,.0f} ({saved / c['approve_all']:.1%}).",
+        f"Cost reduction vs. no model: EUR {saved:,.0f} ({saved / c['approve_all']:.1%}).",
         "",
-        "## Calibration on test",
+        "## Calibration on test (selected model)",
         "",
         "| | ECE | Brier |",
         "|---|---:|---:|",
-        f"| Raw scores | {s['calibration']['ece_raw']:.4f} | {s['calibration']['brier_raw']:.4f} |",
-        f"| Isotonic-calibrated | {s['calibration']['ece_calibrated']:.4f} | "
-        f"{s['calibration']['brier_calibrated']:.4f} |",
+        f"| Raw scores | {s['calibration']['ece_raw']:.5f} | {s['calibration']['brier_raw']:.5f} |",
+        f"| Platt-calibrated | {s['calibration']['ece_calibrated']:.5f} | "
+        f"{s['calibration']['brier_calibrated']:.5f} |",
         "",
     ]
     return "\n".join(lines)
 
 
 def main() -> None:
-    """CLI entry point: train on the cached IEEE-CIS Parquet table."""
+    """CLI entry point: train on the cached Parquet table."""
     os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
     cfg = load_config()
     df = load_transactions(cfg.paths.processed_dir, [ID_COL, TARGET_COL, *RAW_INPUT_COLS])

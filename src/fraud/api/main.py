@@ -31,7 +31,7 @@ from fraud.api.schemas import (
     PredictionOut,
     Transaction,
 )
-from fraud.features.schema import CATEGORICAL_COLS, RAW_INPUT_COLS
+from fraud.features.schema import RAW_INPUT_COLS
 from fraud.models.bundle import ModelBundle
 
 logger = logging.getLogger("fraud.api")
@@ -42,9 +42,7 @@ TOP_K = 5
 def transactions_to_frame(txns: list[Transaction]) -> pd.DataFrame:
     """Validated requests -> raw-feature DataFrame in the model's expected column order."""
     df = pd.DataFrame([t.model_dump(exclude={"TransactionID"}) for t in txns])
-    df["has_identity"] = df["has_identity"].astype(int)
-    numeric = [c for c in RAW_INPUT_COLS if c not in CATEGORICAL_COLS]
-    return df[list(RAW_INPUT_COLS)].astype(dict.fromkeys(numeric, "float64"))
+    return df[list(RAW_INPUT_COLS)].astype("float64")
 
 
 def create_app(model_dir: Path | None = None) -> FastAPI:

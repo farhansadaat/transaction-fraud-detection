@@ -36,7 +36,7 @@ class PathsConfig(_Frozen):
 class DataConfig(_Frozen):
     """Dataset identity and key column names."""
 
-    kaggle_competition: str
+    kaggle_dataset: str
     target: str
     time_col: str
     id_col: str

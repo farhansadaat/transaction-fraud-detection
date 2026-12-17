@@ -1,89 +1,95 @@
 """Request/response models for the scoring API.
 
-Field names deliberately match the IEEE-CIS column names, so the API contract maps
-one-to-one onto the features the model was trained and evaluated on.
+Field names match the dataset's column names, so the API contract maps one-to-one onto
+the features the model was trained and evaluated on.
 """
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-_COUNT = Field(default=None, ge=0, description="Vesta count feature (non-negative)")
-_DAYS = Field(default=None, description="Vesta time-delta feature, in days")
-_STR = Field(default=None, max_length=100)
+# V1-V28 are PCA components: roughly unit scale (largest |value| in the data is ~121).
+# Generous bounds reject garbage (e.g. 1e30) without rejecting plausible outliers.
+PcaComponent = Annotated[float, Field(ge=-1_000, le=1_000)]
 
+# The dataset's last legitimate transaction, used as the documented example.
 EXAMPLE_TRANSACTION: dict[str, JsonValue] = {
-    "TransactionID": 3663549,
-    "TransactionDT": 18403224,
-    "TransactionAmt": 31.95,
-    "ProductCD": "W",
-    "card1": 10409,
-    "card2": 111.0,
-    "card3": 150.0,
-    "card4": "visa",
-    "card5": 226.0,
-    "card6": "debit",
-    "addr1": 170.0,
-    "addr2": 87.0,
-    "P_emaildomain": "gmail.com",
-    "C1": 6.0,
-    "C2": 6.0,
-    "C13": 115.0,
-    "C14": 6.0,
-    "D1": 419.0,
-    "D15": 419.0,
-    "M4": "M0",
-    "M6": "F",
+    "TransactionID": 284806,
+    "Time": 172792.0,
+    "Amount": 217.0,
+    "V1": -0.533413,
+    "V2": -0.189733,
+    "V3": 0.703337,
+    "V4": -0.506271,
+    "V5": -0.012546,
+    "V6": -0.649617,
+    "V7": 1.577006,
+    "V8": -0.41465,
+    "V9": 0.48618,
+    "V10": -0.915427,
+    "V11": -1.040458,
+    "V12": -0.031513,
+    "V13": -0.188093,
+    "V14": -0.084316,
+    "V15": 0.041333,
+    "V16": -0.30262,
+    "V17": -0.660377,
+    "V18": 0.16743,
+    "V19": -0.256117,
+    "V20": 0.382948,
+    "V21": 0.261057,
+    "V22": 0.643078,
+    "V23": 0.376777,
+    "V24": 0.008797,
+    "V25": -0.473649,
+    "V26": -0.818267,
+    "V27": -0.002415,
+    "V28": 0.013649,
 }
 
 
 class Transaction(BaseModel):
-    """One transaction to score. Only time, amount, product, and card1 are required."""
+    """One transaction to score. All model inputs are required (the data has no gaps)."""
 
-    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": EXAMPLE_TRANSACTION})
+    model_config = ConfigDict(
+        extra="forbid",
+        allow_inf_nan=False,
+        json_schema_extra={"example": EXAMPLE_TRANSACTION},
+    )
 
     TransactionID: int | None = Field(default=None, description="Echoed back; not a feature")
-    TransactionDT: float = Field(ge=0, description="Seconds since the dataset reference time")
-    TransactionAmt: float = Field(gt=0, le=1_000_000, description="Amount in USD")
-    ProductCD: Literal["W", "C", "R", "H", "S"]
-    card1: int = Field(ge=0, description="Card identifier (anonymized)")
-    card2: float | None = None
-    card3: float | None = None
-    card4: str | None = _STR
-    card5: float | None = None
-    card6: str | None = _STR
-    addr1: float | None = None
-    addr2: float | None = None
-    dist1: float | None = Field(default=None, ge=0)
-    P_emaildomain: str | None = _STR
-    R_emaildomain: str | None = _STR
-    C1: float | None = _COUNT
-    C2: float | None = _COUNT
-    C3: float | None = _COUNT
-    C4: float | None = _COUNT
-    C5: float | None = _COUNT
-    C6: float | None = _COUNT
-    C7: float | None = _COUNT
-    C8: float | None = _COUNT
-    C9: float | None = _COUNT
-    C10: float | None = _COUNT
-    C11: float | None = _COUNT
-    C12: float | None = _COUNT
-    C13: float | None = _COUNT
-    C14: float | None = _COUNT
-    D1: float | None = _DAYS
-    D2: float | None = _DAYS
-    D3: float | None = _DAYS
-    D4: float | None = _DAYS
-    D10: float | None = _DAYS
-    D15: float | None = _DAYS
-    M4: str | None = _STR
-    M5: str | None = _STR
-    M6: str | None = _STR
-    DeviceType: Literal["desktop", "mobile"] | None = None
-    has_identity: bool = False
+    Time: float = Field(ge=0, description="Seconds since the reference time (start of the data)")
+    Amount: float = Field(ge=0, le=1_000_000, description="Amount in EUR")
+    V1: PcaComponent
+    V2: PcaComponent
+    V3: PcaComponent
+    V4: PcaComponent
+    V5: PcaComponent
+    V6: PcaComponent
+    V7: PcaComponent
+    V8: PcaComponent
+    V9: PcaComponent
+    V10: PcaComponent
+    V11: PcaComponent
+    V12: PcaComponent
+    V13: PcaComponent
+    V14: PcaComponent
+    V15: PcaComponent
+    V16: PcaComponent
+    V17: PcaComponent
+    V18: PcaComponent
+    V19: PcaComponent
+    V20: PcaComponent
+    V21: PcaComponent
+    V22: PcaComponent
+    V23: PcaComponent
+    V24: PcaComponent
+    V25: PcaComponent
+    V26: PcaComponent
+    V27: PcaComponent
+    V28: PcaComponent
 
 
 class BatchRequest(BaseModel):
@@ -96,7 +102,7 @@ class BatchRequest(BaseModel):
 
 class FeatureContributionOut(BaseModel):
     feature: str
-    value: str | float | None
+    value: float
     contribution: float = Field(description="SHAP value in log-odds; > 0 pushes towards fraud")
 
 
