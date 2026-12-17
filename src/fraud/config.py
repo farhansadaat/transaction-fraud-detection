@@ -25,6 +25,7 @@ class PathsConfig(_Frozen):
     raw_dir: Path
     processed_dir: Path
     artifacts_dir: Path
+    reports_dir: Path
     figures_dir: Path
 
     def resolved(self, root: Path) -> PathsConfig:
@@ -61,6 +62,16 @@ class CostConfig(_Frozen):
     false_positive_cost: float = Field(ge=0)
 
 
+class ModelsConfig(_Frozen):
+    """Model hyperparameters."""
+
+    logreg_alpha: float = Field(gt=0)
+    lgbm_params: dict[str, str | int | float]
+    lgbm_max_rounds: int = Field(gt=0)
+    lgbm_early_stopping_rounds: int = Field(gt=0)
+    undersample_neg_per_pos: int = Field(gt=0)
+
+
 class MlflowConfig(_Frozen):
     """Experiment-tracking settings."""
 
@@ -77,6 +88,7 @@ class Config(_Frozen):
     data: DataConfig
     split: SplitConfig
     cost: CostConfig
+    models: ModelsConfig
     mlflow: MlflowConfig
 
 

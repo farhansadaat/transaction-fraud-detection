@@ -30,3 +30,10 @@ check: lint typecheck test  ## Everything CI runs
 data:  ## Download IEEE-CIS from Kaggle and build the Parquet cache
 	$(PY) -m fraud.data.download
 	$(PY) -m fraud.data.load
+
+.PHONY: train mlflow-ui
+train:  ## Train all models, pick threshold, write reports/, register best model in MLflow
+	MLFLOW_DISABLE_AGENT_HINT=1 $(PY) -m fraud.models.train
+
+mlflow-ui:  ## Browse experiments at http://127.0.0.1:5000
+	$(PY) -m mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000

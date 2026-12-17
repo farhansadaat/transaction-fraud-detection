@@ -7,6 +7,7 @@ paths:
   raw_dir: data/raw
   processed_dir: data/processed
   artifacts_dir: artifacts
+  reports_dir: reports
   figures_dir: reports/figures
 
 data:
@@ -26,6 +27,26 @@ cost:
   # plus a chargeback/handling fee; a false alarm costs a fixed review + customer-friction cost.
   chargeback_fee: 20.0
   false_positive_cost: 5.0
+
+models:
+  # Logistic regression baseline: L2 regularization strength (scikit-learn >= 1.10 `alpha`,
+  # equivalent to the older C = 1 / alpha = 0.1).
+  logreg_alpha: 10.0
+  # LightGBM: sensible defaults for ~400k rows, not tuned (see README "Future work").
+  lgbm_params:
+    objective: binary
+    learning_rate: 0.03
+    num_leaves: 64
+    min_child_samples: 100
+    feature_fraction: 0.7
+    bagging_fraction: 0.8
+    bagging_freq: 1
+    lambda_l2: 1.0
+    verbosity: -1
+  lgbm_max_rounds: 5000
+  lgbm_early_stopping_rounds: 200
+  # Undersampling variant: keep every fraud, sample this many legit rows per fraud.
+  undersample_neg_per_pos: 5
 
 mlflow:
   tracking_uri: sqlite:///mlflow.db
