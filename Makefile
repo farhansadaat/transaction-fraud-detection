@@ -41,3 +41,10 @@ mlflow-ui:  ## Browse experiments at http://127.0.0.1:5000
 .PHONY: explain
 explain:  ## SHAP global importance + example explanation on a test sample
 	MLFLOW_DISABLE_AGENT_HINT=1 $(PY) -m fraud.explain.shap_report
+
+.PHONY: serve benchmark
+serve:  ## Run the API locally on :8000 (docs at /docs)
+	$(PY) -m uvicorn fraud.api.main:app --host 127.0.0.1 --port 8000
+
+benchmark:  ## Latency benchmark against a running API (writes reports/latency.json)
+	$(PY) -m fraud.api.benchmark --url http://127.0.0.1:8000 --n 1000
