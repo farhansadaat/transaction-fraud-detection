@@ -102,3 +102,141 @@ leak-free and captures "rare card/address", which is a useful risk signal.
 A: A streaming job updates per-card state (count, sum, last timestamp) in a low-latency
 store like Redis/DynamoDB as transactions arrive; the scoring service reads it. My
 `EntityStateStore` is an in-memory stand-in, built from history, read-only at serving time.
+
+---
+
+## Milestones 3–5 — Models, imbalance, evaluation, threshold, MLflow
+
+### What was built
+- `models/baseline.py`: logistic regression (median imputation + missing indicators,
+  quantile→normal scaling, one-hot categoricals, `class_weight="balanced"`).
+- `models/gbm.py`: LightGBM with three imbalance strategies (none / class weight /
+  undersampling), early stopping on validation PR-AUC.
+- `evaluation/`: PR-AUC, ROC-AUC, Brier, threshold metrics; business-cost threshold
+  search; isotonic calibration + expected calibration error (ECE); figures.
+- `models/train.py`: one command (`make train`) runs everything and writes
+  `reports/metrics.json`, `reports/results.md`, and figures. Every number in the README
+  is copied from those files.
+- `models/bundle.py` + `models/registry.py`: the serving bundle, logged to MLflow as a
+  pyfunc model and registered with the alias `champion`.
+
+### Key concepts
+**Why PR-AUC over ROC-AUC as the primary metric?** ROC-AUC uses the false-positive *rate*
+(FP / all legit). With ~96% legit transactions, even thousands of false alarms are a tiny
+rate, so ROC-AUC looks great while the fraud team drowns in alerts. Precision (TP / all
+flagged) directly measures how many alerts are real, and PR-AUC's no-skill baseline is
+the fraud rate, so it is honest for rare events.
+
+**Imbalance strategies**
+| Strategy | What it does | Trade-off |
+|---|---|---|
+| None | Train on the natural distribution | Probabilities roughly calibrated; trees still rank fine |
+| Class weight | Fraud errors cost #legit/#fraud times more in the loss | Inflates probabilities; can overfit the few frauds |
+| Undersampling | Keep all fraud, sample k legit per fraud | Fast; discards data; inflates probabilities |
+Key insight: imbalance mostly matters for *thresholding and calibration*, not ranking.
+A strong tree model often ranks just as well without reweighting, which is why the
+comparison is worth running instead of assuming.
+
+**Calibration**: a model is calibrated if, among transactions scored 0.2, ~20% are fraud.
+Reweighting breaks this. Isotonic regression learns a monotone mapping score→probability
+on held-out data. Monotone = ranking unchanged (ROC-AUC unchanged up to ties); only the
+probability scale is fixed. Measured with ECE (avg |predicted − observed| across bins)
+and Brier score.
+
+**Cost-based threshold**: 0.5 is arbitrary. I minimize
+`Σ_missed (amount + chargeback_fee) + #false_alarms × review_cost` over thresholds on
+the validation set, then report the test-set cost once. Because missed-fraud cost scales
+with the amount but false-alarm cost is flat, the optimal threshold is usually far below 0.5.
+
+**What is tuned on what** (avoiding test-set leakage):
+| Decision | Data used |
+|---|---|
+| Encoder vocabularies/frequencies | train |
+| Model weights | train |
+| Early stopping, model selection, calibration, threshold | validation |
+| Final reported numbers | test, used once |
+Caveat to mention: validation is reused for several decisions, so validation scores are
+slightly optimistic; that's why the final numbers come from test.
+
+**MLflow**: one parent run per training job, a nested run per model, logging params,
+metrics, figures, and the bundle. The best model is registered as a *pyfunc* that takes
+raw transactions, so the registry entry includes feature engineering + calibration +
+threshold, not just the bare booster. The `champion` alias lets serving code load
+`models:/fraud-detector@champion` without hardcoding a version.
+
+### Interview questions
+**Q: How did you choose the decision threshold?**
+A: By business cost, not F1. I wrote down explicit assumptions (missed fraud = amount +
+$20 chargeback fee; false alarm = $5 review/friction), swept thresholds on validation,
+and took the minimum. Those numbers are assumptions; in a real team I'd get them from
+finance/ops, and the code makes them one-line config changes.
+
+**Q: Your model is trained with class weights. Can you trust its probabilities?**
+A: Not raw; weighting inflates them. I calibrate with isotonic regression on validation
+and check calibration on test with a reliability diagram, ECE, and Brier score.
+
+**Q: Why is logistic regression worse here?** (fill in with real numbers after the run)
+A: Fraud signals are interactions and non-monotone effects (e.g. a high amount is risky *for
+a new card*, normal for an old one). Linear models need those crafted by hand;
+trees learn them. LR is still valuable as a sanity baseline.
+
+**Q: What would you monitor in production?**
+A: Input drift (feature distributions vs training, e.g. PSI), score distribution and
+alert rate, latency, and, once chargeback labels arrive weeks later, precision/recall
+and realized cost. Retrain on a schedule or when drift/cost crosses a threshold.
+
+---
+
+## Milestone 6 — Explainability (SHAP)
+
+**SHAP in one sentence**: it splits a single prediction into additive per-feature
+contributions (in log-odds), fairly, using Shapley values from game theory, such that
+`base value + Σ contributions = model output`. A test checks exactly that identity.
+
+- **Global importance** = mean |SHAP| over many transactions: how much each feature moves
+  predictions on average. Better than LightGBM split counts, which overweight
+  high-cardinality features that are split on often but matter little.
+- **Local explanation** = SHAP values for one transaction ("flagged because the amount is
+  4× this card's average and the card is 2 days old"). The API returns the top 5.
+- I use LightGBM's built-in exact TreeSHAP (`pred_contrib=True`), so offline reports and the
+  live API use the same computation, and serving doesn't need the `shap` library.
+
+**Q: Is SHAP importance causal?** No. It explains what the *model* uses, not what causes
+fraud. Correlated features also share credit in ways that can be unintuitive.
+
+**Q: Why do explanations matter for fraud?** Analysts need a reason to act on an alert;
+customers (and regulators, for declines) may be owed an explanation; and explanations are
+how you catch a model relying on a leaky or spurious feature.
+
+---
+
+## Milestones 7–8 — API and Docker
+
+### What was built
+- FastAPI app: `POST /predict`, `POST /predict/batch` (1–1,000), `GET /health`.
+  Pydantic validates types, ranges (amount > 0, counts ≥ 0), enums (ProductCD), required
+  fields, and **rejects unknown fields** (a typo'd field name should fail, not be
+  silently treated as missing).
+- The model is loaded once at startup (FastAPI lifespan), not per request.
+- `X-Process-Time-Ms` header on every response; `make benchmark` measures p50/p95/p99.
+- Docker: slim API image with runtime deps only (no MLflow/SHAP), pinned versions,
+  non-root user, health check; model mounted read-only. Compose also runs the MLflow UI.
+
+### Interview questions
+**Q: How do you avoid training/serving skew?** The API calls the same `ModelBundle.predict`
+that the offline evaluation and the MLflow pyfunc use; the history aggregates come from a
+store tested to match the batch computation exactly; and a test asserts the HTTP response
+equals a direct bundle prediction.
+
+**Q: What would change for real production?** Per-card state would live in a streaming
+feature store (Kafka + Redis/Flink), updated on every transaction; the snapshot here is
+frozen at training time. Add auth, rate limiting, request logging for later labeling,
+model/feature drift monitoring, canary or shadow deployment for new models, and horizontal
+scaling behind a load balancer.
+
+**Q: Why are the endpoints `def` and not `async def`?** Scoring is CPU-bound. Sync
+endpoints run in FastAPI's thread pool, so one slow request doesn't block the event loop.
+
+**Q: Why not bake the model into the image?** Code and model have different release
+cycles. Mounting (or pulling from the registry at start) lets you ship a new model without
+rebuilding the image, and keeps large binaries out of the image layers.
