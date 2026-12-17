@@ -7,6 +7,8 @@ setup:  ## Create venv and install all dependencies (Python 3.11+)
 	python3.12 -m venv .venv
 	$(PIP) install --upgrade pip
 	$(PIP) install -e ".[train,dev,notebook]"
+	# macOS may flag the editable-install .pth as hidden, which Python then skips.
+	-chflags nohidden .venv/lib/python*/site-packages/*.pth 2>/dev/null
 
 lint:  ## Ruff lint + format check
 	$(PY) -m ruff check .
